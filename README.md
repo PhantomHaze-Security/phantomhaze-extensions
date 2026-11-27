@@ -3,6 +3,8 @@
 PhantomHaze extensions are plain-text `.phext` files.  
 You import them from **Settings -> Extensions -> Import extension**.
 
+For Web View development, see [adding a protocol in a `.phext` file](#extension-web-view-protocols) or [implementing a new engine in C#](#implementing-a-new-engine-in-phantomhaze-c).
+
 ## File structure
 
 `.phext` uses line commands plus heredoc blocks:
@@ -210,6 +212,56 @@ the file. `menu.button`, `menu.dropdown` and `app.page` ids cannot use the name 
   - Like extension windows, a page only ever shows the extension's own content: web links the user clicks open in a
     new PhantomHaze tab, and `web.block` rules apply to everything the page loads.
 
+### Extension Web View protocols
+
+A `.phext` can add a choice under **Settings → General → Web View protocol**. To try one, save this file as
+`direct-reader.phext` and import it under **Settings → Extensions → Import extension**.
+
+```text
+meta.name "Reader Tools"
+meta.id "reader.tools"
+meta.version "1.0.0"
+
+protocol.add reader "Direct reader" htmlrenderer "{{url}}"
+```
+
+Enable the extension, select **Direct reader (from Reader Tools)** in the Web View protocol list, and click **Save**.
+Open `https://example.com/` to try the HTMLRenderer engine. This direct example works without a gateway or proxy.
+
+#### Add a gateway or proxy
+
+`protocol.add <id> "<name>" <engine> "<address>"` declares a protocol. Give each protocol in the extension a unique
+ID. Each extension can declare up to ten. The supported engines are `webview2`, `htmlrenderer` and `legacy`. An
+extension protocol inherits its engine's script, stylesheet and blocking support.
+
+A gateway receives the page address in a URL. Replace the example host with your gateway before using this declaration.
+
+```text
+protocol.add docs "Docs gateway" htmlrenderer "https://gateway.example/view?url={{url}}"
+```
+
+The template takes exactly one page placeholder. Use `{{url}}` to percent-encode the page address inside another URL,
+or `{{url.raw}}` to insert it literally. A placeholder on its own opens the original address directly. A gateway
+template must start with a fixed HTTP or HTTPS origin. In its path or query you can also use `{{extension.id}}`,
+`{{extension.name}}`, `{{extension.version}}` and `{{setting.<key>}}` for a declared setting. Their values are
+percent-encoded.
+
+To send requests through a proxy, declare the protocol first and then attach the proxy to the same ID. This example
+requires a SOCKS5 proxy listening on port 1080 on the user's PC.
+
+```text
+protocol.add proxied "Proxied reader" htmlrenderer "{{url}}"
+protocol.proxy proxied "socks5://127.0.0.1:1080"
+```
+
+`protocol.proxy` supports WebView2 and HTMLRenderer. Use `http://host:port`, `socks4://host:port` or
+`socks5://host:port` with an explicit port and no embedded credentials. Legacy uses Windows' shared network settings.
+A proxied WebView2 protocol has its own temporary cookie store.
+
+The address bar, history and favourites show the original page address. Navigation from the address bar, history,
+favourites and new tabs uses the template. Links followed inside a gateway page are handled by the page and gateway.
+If the extension is disabled or uninstalled, Web View falls back to WebView2.
+
 ### Web View / website modifications
 
 - `web.script <id> "<urlPattern>" <document-start|document-end> <<TAG ... TAG`
@@ -355,7 +407,7 @@ Most icon sets (for example Feather, Lucide, Heroicons, Material Symbols) work a
 ## Placeholders
 
 You can use placeholders in `app.button` messages, `app.log` messages, `web.script`, `web.css`, `ui.html`, `app.page`,
-the values of `menu.button` / `menu.option` actions, and `ui.element` `text` and `tooltip` values:
+the values of `menu.button` / `menu.option` actions, `ui.element` `text` and `tooltip` values, and [protocol gateway templates](#add-a-gateway-or-proxy):
 
 - `{{extension.id}}`
 - `{{extension.name}}`
@@ -368,7 +420,7 @@ Inserted values are encoded for the place they are used in:
   `node.textContent = "{{setting.bannerText}}";`. Quotes or other special characters in a setting can no longer break
   (or inject code into) your script. To use a setting as a number or boolean, read `phantomHazeExtension.settings`.
 - `ui.html` and `app.page`: values are HTML-encoded, so they are displayed as text rather than interpreted as markup.
-- `url` actions: values are percent-encoded, so a setting can be used in a query string
+- `url` actions and protocol gateway templates: values are percent-encoded, so a setting can be used in a query string
   (`https://duckduckgo.com/?q={{setting.query}}`) but can never change which site is opened.
 - `web.css`, `app.button`, `app.log`, `message` and `log` actions, and `ui.element` `text`/`tooltip`: values are
   inserted as-is.
@@ -402,3 +454,95 @@ Inserted values are encoded for the place they are used in:
   (including links that would open a new window) open in a new PhantomHaze tab instead.
 - Extension windows and pages follow the app's theme (a gradient theme becomes a CSS gradient background), the text
   colour (Rainbow uses the theme's colour) and the app font.
+
+---
+
+## Implementing a new engine in PhantomHaze (C#)
+
+Use this guide when the protocol needs a new renderer or transport in the PhantomHaze application. To package a protocol using an existing engine, follow [Extension Web View protocols](#extension-web-view-protocols).
+
+Every protocol is a pair of classes: a `WebProtocol` that describes it (one instance, listed in Settings) and a
+`WebProtocolPage` that shows one tab's pages. Web View only talks to these two classes, so a new protocol needs no
+changes anywhere else. The base classes, and the rules below, are in [`WebProtocols.cs`](https://github.com/PhantomHaze-Security/PhantomHaze/blob/917869075e26d8e62ca6bca8dd793eb5385bd1b9/WebProtocols.cs).
+Use the existing protocols as examples:
+
+* [`WebView2Protocol.cs`](https://github.com/PhantomHaze-Security/PhantomHaze/blob/917869075e26d8e62ca6bca8dd793eb5385bd1b9/WebView2Protocol.cs): wraps a browser control and translates its events.
+* [`HtmlRendererProtocol.cs`](https://github.com/PhantomHaze-Security/PhantomHaze/blob/917869075e26d8e62ca6bca8dd793eb5385bd1b9/HtmlRendererProtocol.cs) and [`HazeGateProtocol.cs`](https://github.com/PhantomHaze-Security/PhantomHaze/blob/917869075e26d8e62ca6bca8dd793eb5385bd1b9/HazeGateProtocol.cs): download
+  pages themselves (an `IRenderedPageTransport`) and leave opening, scripting and drawing them to
+  [`RenderedProtocolPage.cs`](https://github.com/PhantomHaze-Security/PhantomHaze/blob/917869075e26d8e62ca6bca8dd793eb5385bd1b9/RenderedProtocolPage.cs) and the page engine (`HtmlRendererEngine.cs`,
+  `HtmlRendererCss.cs`, `HtmlRendererMarkup.cs`).
+* [`LegacyProtocol.cs`](https://github.com/PhantomHaze-Security/PhantomHaze/blob/917869075e26d8e62ca6bca8dd793eb5385bd1b9/LegacyProtocol.cs): an engine that runs inside PhantomHaze and can open windows of its own.
+
+### 1. Describe the protocol (`WebProtocol`)
+
+Create a new file, for example `MyProtocol.cs`, with a class that derives from `WebProtocol`:
+
+| Member | What to return |
+| :--- | :--- |
+| `Id` | A short lowercase id, such as `"myprotocol"`. It is saved in `settings.json`, so **never change it** once released. Add it as a constant next to the others in `WebProtocolCatalog`. |
+| `DisplayName` | The name shown in Settings and in the log. |
+| `Description` | One or two sentences shown under the protocol list in Settings: how it loads pages and what does not work. |
+| `Features` | What its pages support: `Zoom`, `FindInPage`, `ExtensionScripts` (runs `web.script`/`web.css` through `ExecuteScriptAsync`), `JavaScript`, `SavedCookies`. Web View turns its controls (zoom slider, `Ctrl+F`) on or off to match. |
+| `GetUnavailableReason()` | Why it cannot run on this PC (for example a missing runtime), or `null`. Keep it quick: Settings calls it. |
+| `CreatePage(IWebProtocolHost host)` | A new page for one tab. |
+| `Signature` *(optional)* | Change it whenever pages would behave differently; open tabs are reopened when it changes. |
+| `LoadsPagesDirectly` *(optional)* | `false` if pages go through another server; PhantomHaze then never contacts the sites itself (for example for tab icons). |
+
+A protocol that depends on settings (like whether HTMLRenderer and HazeGate run scripts) gets them through
+its constructor from `BuiltInProtocolSettings`, and includes them in its `Signature`.
+
+### 2. Show the pages (`WebProtocolPage`)
+
+Derive a class from `WebProtocolPage`. Create its control in the constructor (with `Dock = DockStyle.Fill` and
+`Visible = false`) and return it from `View`. Then implement:
+
+* `InitializeAsync()`: prepares the page; throw a `WebProtocolUnavailableException` when it cannot be used.
+* `IsReady`, `CurrentUrl` (the address shown in the address bar), `Title`, `CanGoBack` and `CanGoForward`.
+* `Navigate(url)` (always an `http://` or `https://` address), `GoBack()`, `GoForward()` and `Reload()`.
+* Report what happens by calling `OnNavigationStarting`, `OnNavigationCompleted`, `OnSourceChanged`, `OnTitleChanged`,
+  `OnHistoryChanged`, `OnNewWindowRequested` and `OnFindRequested` (`Ctrl+F` pressed inside the page).
+* Optional, to match `Features`: `SetZoom`, `FindAsync`, `ExecuteScriptAsync`, `GetDeclaredFaviconUrlAsync` and
+  `DocumentUrl`. A page that downloads its parts itself can also download its tab icon the same way
+  (`DownloadsOwnFavicon` and `DownloadFaviconAsync`).
+* Optional: if the engine can pause a page, return `true` from `CanPauseRendering`. `SetRenderingActive(false)` is then
+  called when a tab has been in the background for the time chosen in Settings (or by the resource saver), and
+  `SetRenderingActive(true)` when it should continue; paused tabs show 💤.
+* `Dispose(bool disposing)`: stop downloads and release the control.
+
+### 3. Register it
+
+Add an instance to `WebProtocolCatalog.CreateBuiltIn` in [`WebProtocols.cs`](https://github.com/PhantomHaze-Security/PhantomHaze/blob/917869075e26d8e62ca6bca8dd793eb5385bd1b9/WebProtocols.cs). It then appears in
+**Settings -> General -> Web View protocol** in that position.
+
+To let extensions use it as an engine for `protocol.add`, also add a value to `PhantomExtensionProtocolEngine` and its
+name to `PhextParser.ParseProtocolEngine` (both in [`PhantomExtensionRuntime.cs`](https://github.com/PhantomHaze-Security/PhantomHaze/blob/917869075e26d8e62ca6bca8dd793eb5385bd1b9/PhantomExtensionRuntime.cs)), a case
+to `WebProtocolCatalog.CreateEngine`, and document the name in the
+[PhantomScript guide](https://github.com/PhantomHaze-Security/PhantomHaze/blob/917869075e26d8e62ca6bca8dd793eb5385bd1b9/.claude/skills/phantomscript/SKILL.md).
+
+### Rules every protocol must follow
+
+These keep PhantomHaze protected from screen capture and private, whatever the protocol:
+
+* **Never open a window of your own.** Only PhantomHaze's windows are excluded from capture. Report new windows with
+  `OnNewWindowRequested` (PhantomHaze opens them as protected tabs) and turn off the engine's own dialogs, context menus
+  and download prompts. If the engine runs inside PhantomHaze and could still open a window, call
+  `Host.SetUiThreadWindowGuard(this, true)` in the constructor and `Host.SetUiThreadWindowGuard(this, false)` in
+  `Dispose`, and every window it opens is protected as it appears.
+* **Never start other programs** or let the engine open files or links with Windows.
+* **Only load `http://` and `https://` addresses,** and check every request you make - pages, frames, redirects, images,
+  stylesheets - with `Host.IsBlocked(url, out string blockedBy)`, so extensions' `web.block` rules apply. Requests made
+  on other threads use a snapshot from `Host.GetRequestRules()` (take a new one for every page load).
+* **Keep temporary files in `Host.SessionDirectory`.** It is private to this run and deleted when PhantomHaze closes.
+* **Work on the UI thread.** Pages are created, used and disposed there, and must raise their events there; do slow work
+  in background tasks.
+* **Log with `Host.Log`,** and never log cookie values or page contents.
+* Apply extensions' `web.css` with `Host.GetExtensionStyleSheets(url)` if the engine can show it.
+
+### Test it
+
+* Open pages, go Back and Forward, Refresh, open and close tabs, and click links that open a new window (`target="_blank"`).
+* Try history, favourites and, if supported, zoom and `Ctrl+F`.
+* Switch to and from the protocol in Settings while tabs are open.
+* Add an extension with a `web.block` rule and check that matching pages and images are blocked.
+* Start a screen recording or screen share and check that nothing the protocol shows (pages, pop-ups, dialogs,
+  menus) appears in it.
